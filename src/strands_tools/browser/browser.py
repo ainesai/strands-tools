@@ -45,6 +45,7 @@ from .models import (
     SetCookiesAction,
     SwitchTabAction,
     TypeAction,
+    FrameLocator,
 )
 
 logger = logging.getLogger(__name__)
@@ -173,6 +174,8 @@ class Browser(ABC):
             return self.execute_cdp(action)
         elif isinstance(action, CloseAction):
             return self.close(action)
+        elif isinstance(action, FrameLocator):
+            return self.frame_locator(action)
         else:
             return {"status": "error", "content": [{"text": f"Unknown action type: {type(action)}"}]}
 
@@ -381,6 +384,40 @@ class Browser(ABC):
                 error_msg = str(e)
             return {"status": "error", "content": [{"text": f"Error: {error_msg}"}]}
 
+    def frame_locator(self, action: FrameLocator) -> Dict[str, Any]:
+        """Select a frame"""
+        return self._execute_async(self._async_frame_locator(action))
+    
+    async def _async_frame_locator(self, action: FrameLocator) -> Dict[str, Any]:
+        """Async frame locator implementation."""
+        # Validate session exists
+        error_response = self.validate_session(action.session_name)
+        if error_response:
+            return error_response
+        
+        page = self.get_session_page(action.session_name)
+        if not page:
+            return {"status": "error", "content": [{"text": "Error: No active page for session"}]}
+        
+        return
+
+    async def resolve_locator(self, page, selector: str):
+        """
+        Supports nested frame selectors using the Playwright '>>' syntax.
+        Example:
+            iframe[src*='apphost'] >> iframe[src*='azurewebsites.net'] >> #PlanName
+        """
+        parts = [s.strip() for s in selector.split(">>")]
+        current = page
+        for i, part in enumerate(parts):
+            if i < len(parts) - 1:
+                # for all but last part → treat as frame locator
+                current = current.frame_locator(part)
+            else:
+                # last part → treat as element locator
+                current = current.locator(part)
+        return current
+
     def click(self, action: ClickAction) -> Dict[str, Any]:
         """Click on an element."""
         return self._execute_async(self._async_click(action))
@@ -397,7 +434,8 @@ class Browser(ABC):
             return {"status": "error", "content": [{"text": "Error: No active page for session"}]}
 
         try:
-            await page.click(action.selector)
+            locator = await self.resolve_locator(page, action.selector)
+            await locator.click()
             return {"status": "success", "content": [{"text": f"Clicked element: {action.selector}"}]}
         except Exception as e:
             logger.debug("exception=<%s> | click action failed on selector '%s'", str(e), action.selector)
@@ -419,7 +457,8 @@ class Browser(ABC):
             return {"status": "error", "content": [{"text": "Error: No active page for session"}]}
 
         try:
-            await page.fill(action.selector, action.text)
+            locator = await self.resolve_locator(page, action.selector)
+            await locator.fill(action.text)
             return {"status": "success", "content": [{"text": f"Typed '{action.text}' into {action.selector}"}]}
         except Exception as e:
             logger.debug("exception=<%s> | type action failed on selector '%s'", str(e), action.selector)

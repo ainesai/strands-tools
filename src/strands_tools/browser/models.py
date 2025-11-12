@@ -275,6 +275,15 @@ class CloseAction(BaseModel):
     session_name: str = Field(description="Required session name from a previous init_session call")
 
 
+class FrameLocator(BaseModel):
+    """Action for selecting a frame within the current page. Use this to target specific iframes, embed elements,
+    or navigate through nested document structures."""
+
+    type: Literal["frame_locator"] = Field(description="Select a frame")
+    session_name: str = Field(description="Required session name from a previous init_session call")
+    selector: str = Field(description="CSS selector for the frame")
+
+
 class BrowserInput(BaseModel):
     """Input model for browser actions."""
 
@@ -301,5 +310,6 @@ class BrowserInput(BaseModel):
         NetworkInterceptAction,
         ExecuteCdpAction,
         CloseAction,
+        FrameLocator,
     ] = Field(discriminator="type")
     wait_time: Optional[int] = Field(default=2, description="Time to wait after action in seconds")
