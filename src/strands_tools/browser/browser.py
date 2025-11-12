@@ -407,15 +407,15 @@ class Browser(ABC):
         Example:
             iframe[src*='apphost'] >> iframe[src*='azurewebsites.net'] >> #PlanName
         """
-        parts = [s.strip() for s in selector.split(">>")]
+        parts = [p.strip() for p in selector.split(">>")]
         current = page
         for i, part in enumerate(parts):
             if i < len(parts) - 1:
                 # for all but last part → treat as frame locator
-                current = current.frame_locator(part)
+                current = current.frame_locator(part).first
             else:
                 # last part → treat as element locator
-                current = current.locator(part)
+                current = current.locator(part).first
         return current
 
     def click(self, action: ClickAction) -> Dict[str, Any]:
@@ -434,8 +434,9 @@ class Browser(ABC):
             return {"status": "error", "content": [{"text": "Error: No active page for session"}]}
 
         try:
-            locator = await self.resolve_locator(page, action.selector)
-            await locator.click()
+            loc = await self.resolve_locator(page, action.selector)
+            await loc.wait_for(state="visible", timeout=action.timeout_ms if hasattr(action, "timeout_ms") else 15000)
+            await loc.click()
             return {"status": "success", "content": [{"text": f"Clicked element: {action.selector}"}]}
         except Exception as e:
             logger.debug("exception=<%s> | click action failed on selector '%s'", str(e), action.selector)
@@ -457,8 +458,9 @@ class Browser(ABC):
             return {"status": "error", "content": [{"text": "Error: No active page for session"}]}
 
         try:
-            locator = await self.resolve_locator(page, action.selector)
-            await locator.fill(action.text)
+            loc = await self.resolve_locator(page, action.selector)
+            await loc.wait_for(state="visible", timeout=action.timeout_ms or 15000)
+            await loc.fill(action.text)
             return {"status": "success", "content": [{"text": f"Typed '{action.text}' into {action.selector}"}]}
         except Exception as e:
             logger.debug("exception=<%s> | type action failed on selector '%s'", str(e), action.selector)
