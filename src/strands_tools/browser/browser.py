@@ -407,6 +407,8 @@ class Browser(ABC):
         Example:
             iframe[src*='apphost'] >> iframe[src*='azurewebsites.net'] >> #PlanName
         """
+        logger.info(f"In resolve_locator!")
+        print("In resolve_locator!")
         parts = [p.strip() for p in selector.split(">>")]
         current = page
         for i, part in enumerate(parts):
