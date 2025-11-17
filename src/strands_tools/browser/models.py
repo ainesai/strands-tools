@@ -108,11 +108,24 @@ class NavigateAction(BaseModel):
 
 class ClickAction(BaseModel):
     """Action for clicking on web page elements. Use this to interact with buttons, links, checkboxes, or any
-    clickable element. Requires a CSS selector to identify the target element."""
+    clickable element. Requires a CSS selector to identify the target element. Playwright will auto-wait for the
+    element to become actionable (visible, stable, enabled, not obscured) before clicking."""
 
     type: Literal["click"] = Field(description="Click on an element")
     session_name: str = Field(description="Required session name from a previous init_session call")
     selector: str = Field(description="CSS selector for the element to click")
+    timeout: Optional[int] = Field(
+        default=30000, description="Maximum time to wait for element to become clickable in milliseconds (default: 30000)"
+    )
+
+
+class DoubleClickAction(BaseModel):
+    """Action for double-clicking on web page elements. Use this to interact with elements that require a double-click
+    action, such as opening files or selecting text. Requires a CSS selector to identify the target element."""
+
+    type: Literal["double_click"] = Field(description="Double-click on an element")
+    session_name: str = Field(description="Required session name from a previous init_session call")
+    selector: str = Field(description="CSS selector for the element to double-click")
 
 
 class TypeAction(BaseModel):
@@ -127,11 +140,16 @@ class TypeAction(BaseModel):
 
 class EvaluateAction(BaseModel):
     """Action for executing JavaScript code in the browser context. Use this to run custom scripts, manipulate DOM
-    elements, extract complex data, or perform advanced browser operations that aren't covered by other actions."""
+    elements, extract complex data, or perform advanced browser operations that aren't covered by other actions.
+    Optionally specify a selector to run the script within a specific iframe context."""
 
     type: Literal["evaluate"] = Field(description="Execute JavaScript code")
     session_name: str = Field(description="Required session name from a previous init_session call")
     script: str = Field(description="JavaScript code to execute")
+    selector: Optional[str] = Field(
+        default=None,
+        description="Optional CSS selector for iframe context (e.g., 'iframe#myframe' or 'iframe#outer >> iframe#inner')",
+    )
 
 
 class PressKeyAction(BaseModel):
@@ -275,13 +293,17 @@ class CloseAction(BaseModel):
     session_name: str = Field(description="Required session name from a previous init_session call")
 
 
-class FrameLocator(BaseModel):
-    """Action for selecting a frame within the current page. Use this to target specific iframes, embed elements,
-    or navigate through nested document structures."""
+class WaitForElementAction(BaseModel):
+    """Action for waiting for a specific element to appear on the page. Use this to verify that a page has loaded
+    correctly, wait for dynamic content to render, or ensure elements are ready for interaction. Returns success
+    if the element is found within 30 seconds, otherwise returns an error."""
 
-    type: Literal["frame_locator"] = Field(description="Select a frame")
+    type: Literal["wait_for_element"] = Field(description="Wait for an element to appear on the page")
     session_name: str = Field(description="Required session name from a previous init_session call")
-    selector: str = Field(description="CSS selector for the frame")
+    selector: str = Field(description="CSS selector for the element to wait for")
+    state: Optional[Literal["attached", "detached", "visible", "hidden"]] = Field(
+        default="visible", description="State to wait for (default: visible)"
+    )
 
 
 class BrowserInput(BaseModel):
@@ -292,6 +314,7 @@ class BrowserInput(BaseModel):
         ListLocalSessionsAction,
         NavigateAction,
         ClickAction,
+        DoubleClickAction,
         TypeAction,
         EvaluateAction,
         PressKeyAction,
@@ -310,6 +333,6 @@ class BrowserInput(BaseModel):
         NetworkInterceptAction,
         ExecuteCdpAction,
         CloseAction,
-        FrameLocator,
+        WaitForElementAction,
     ] = Field(discriminator="type")
     wait_time: Optional[int] = Field(default=2, description="Time to wait after action in seconds")
