@@ -27,6 +27,7 @@ from .models import (
     ClickAction,
     CloseAction,
     CloseTabAction,
+    DoubleClickAction,
     EvaluateAction,
     ExecuteCdpAction,
     ForwardAction,
@@ -45,6 +46,7 @@ from .models import (
     SetCookiesAction,
     SwitchTabAction,
     TypeAction,
+    WaitForElementAction,
 )
 
 logger = logging.getLogger(__name__)
@@ -139,6 +141,8 @@ class Browser(ABC):
             return self.navigate(action)
         elif isinstance(action, ClickAction):
             return self.click(action)
+        elif isinstance(action, DoubleClickAction):
+            return self.double_click(action)
         elif isinstance(action, TypeAction):
             return self.type(action)
         elif isinstance(action, GetTextAction):
@@ -173,6 +177,8 @@ class Browser(ABC):
             return self.execute_cdp(action)
         elif isinstance(action, CloseAction):
             return self.close(action)
+        elif isinstance(action, WaitForElementAction):
+            return self.wait_for_element(action)
         else:
             return {"status": "error", "content": [{"text": f"Unknown action type: {type(action)}"}]}
 
@@ -381,6 +387,47 @@ class Browser(ABC):
                 error_msg = str(e)
             return {"status": "error", "content": [{"text": f"Error: {error_msg}"}]}
 
+    async def resolve_locator(self, page, selector: str):
+        """
+        Supports nested frame selectors using the Playwright '>>' syntax.
+        Example:
+            iframe[src*='apphost'] >> iframe[src*='azurewebsites.net'] >> #PlanName
+        """
+        parts = [p.strip() for p in selector.split(">>")]
+        current = page
+        for i, part in enumerate(parts):
+            if i < len(parts) - 1:
+                # for all but last part → treat as frame locator
+                current = current.frame_locator(part).first
+            else:
+                # last part → treat as element locator
+                current = current.locator(part).first
+        return current
+
+    async def resolve_frame(self, page, selector: str):
+        """
+        Navigate to a frame using nested frame selectors with '>>' syntax.
+        Returns the frame object for executing JavaScript.
+        Example:
+            iframe#dialogJs-iFrame >> iframe#Vivid3DPlan
+        """
+        parts = [p.strip() for p in selector.split(">>")]
+        current_frame = page
+
+        for part in parts:
+            # Wait for the iframe element to be present
+            await current_frame.wait_for_selector(part, timeout=5000)
+            # Query the iframe element
+            iframe_element = await current_frame.query_selector(part)
+            if not iframe_element:
+                raise Exception(f"Could not find iframe with selector: {part}")
+            # Get the content frame from the iframe element
+            current_frame = await iframe_element.content_frame()
+            if not current_frame:
+                raise Exception(f"Could not access content frame for selector: {part}")
+
+        return current_frame
+
     def click(self, action: ClickAction) -> Dict[str, Any]:
         """Click on an element."""
         return self._execute_async(self._async_click(action))
@@ -397,10 +444,55 @@ class Browser(ABC):
             return {"status": "error", "content": [{"text": "Error: No active page for session"}]}
 
         try:
-            await page.click(action.selector)
+            loc = await self.resolve_locator(page, action.selector)
+            # Playwright's click() auto-waits for actionability (visible, stable, enabled, not obscured)
+            await loc.click(timeout=action.timeout)
+            time.sleep(1)
             return {"status": "success", "content": [{"text": f"Clicked element: {action.selector}"}]}
+        except PlaywrightTimeoutError:
+            logger.debug(
+                "exception=PlaywrightTimeoutError | click action timed out on selector '%s' after %dms",
+                action.selector,
+                action.timeout,
+            )
+            return {
+                "status": "error",
+                "content": [
+                    {
+                        "text": (
+                            f"Timeout: Element '{action.selector}' did not become clickable within {action.timeout}ms. "
+                            f"The element may be disabled, obscured, or not yet loaded."
+                        )
+                    }
+                ],
+            }
         except Exception as e:
             logger.debug("exception=<%s> | click action failed on selector '%s'", str(e), action.selector)
+            return {"status": "error", "content": [{"text": f"Error: {str(e)}"}]}
+
+    def double_click(self, action: DoubleClickAction) -> Dict[str, Any]:
+        """Double-click on an element."""
+        return self._execute_async(self._async_double_click(action))
+
+    async def _async_double_click(self, action: DoubleClickAction) -> Dict[str, Any]:
+        """Async double-click implementation."""
+        # Validate session exists
+        error_response = self.validate_session(action.session_name)
+        if error_response:
+            return error_response
+
+        page = self.get_session_page(action.session_name)
+        if not page:
+            return {"status": "error", "content": [{"text": "Error: No active page for session"}]}
+
+        try:
+            loc = await self.resolve_locator(page, action.selector)
+            await loc.wait_for(state="visible", timeout=1000)
+            await loc.dblclick()
+            time.sleep(1)
+            return {"status": "success", "content": [{"text": f"Double-clicked element: {action.selector}"}]}
+        except Exception as e:
+            logger.debug("exception=<%s> | double-click action failed on selector '%s'", str(e), action.selector)
             return {"status": "error", "content": [{"text": f"Error: {str(e)}"}]}
 
     def type(self, action: TypeAction) -> Dict[str, Any]:
@@ -419,7 +511,10 @@ class Browser(ABC):
             return {"status": "error", "content": [{"text": "Error: No active page for session"}]}
 
         try:
-            await page.fill(action.selector, action.text)
+            loc = await self.resolve_locator(page, action.selector)
+            await loc.wait_for(state="visible", timeout=1000)
+            await loc.fill(action.text)
+            time.sleep(1)
             return {"status": "success", "content": [{"text": f"Typed '{action.text}' into {action.selector}"}]}
         except Exception as e:
             logger.debug("exception=<%s> | type action failed on selector '%s'", str(e), action.selector)
@@ -441,14 +536,24 @@ class Browser(ABC):
             return {"status": "error", "content": [{"text": "Error: No active page for session"}]}
 
         try:
-            result = await page.evaluate(action.script)
+            # If selector is provided, navigate to the frame context
+            if action.selector:
+                execution_context = await self.resolve_frame(page, action.selector)
+            else:
+                execution_context = page
+
+            result = await execution_context.evaluate(action.script)
             return {"status": "success", "content": [{"text": f"Evaluation result: {result}"}]}
         except Exception as e:
             # Try to fix common JavaScript syntax errors
             fixed_script = await self._fix_javascript_syntax(action.script, str(e))
             if fixed_script:
                 try:
-                    result = await page.evaluate(fixed_script)
+                    if action.selector:
+                        execution_context = await self.resolve_frame(page, action.selector)
+                    else:
+                        execution_context = page
+                    result = await execution_context.evaluate(fixed_script)
                     return {"status": "success", "content": [{"text": f"Evaluation result (fixed): {result}"}]}
                 except Exception as e2:
                     logger.debug("exception=<%s> | evaluate action failed even after fix", str(e2))
@@ -925,6 +1030,59 @@ class Browser(ABC):
         except Exception as e:
             logger.debug("exception=<%s> | execute CDP action failed", str(e))
             return {"status": "error", "content": [{"text": f"Error: {str(e)}"}]}
+
+    def wait_for_element(self, action: WaitForElementAction) -> Dict[str, Any]:
+        """Wait for an element to appear on the page."""
+        return self._execute_async(self._async_wait_for_element(action))
+
+    async def _async_wait_for_element(self, action: WaitForElementAction) -> Dict[str, Any]:
+        """Async wait for element implementation."""
+        # Validate session exists
+        error_response = self.validate_session(action.session_name)
+        if error_response:
+            return error_response
+
+        page = self.get_session_page(action.session_name)
+        if not page:
+            return {"status": "error", "content": [{"text": "Error: No active page for session"}]}
+
+        # Poll every 2 seconds for up to 10 seconds
+        max_attempts = 5
+        poll_interval = 2
+
+        for attempt in range(max_attempts):
+            try:
+                loc = await self.resolve_locator(page, action.selector)
+                await loc.wait_for(state=action.state, timeout=1000)
+                return {
+                    "status": "success",
+                    "content": [{"text": f"Element '{action.selector}' is now {action.state}"}],
+                }
+            except PlaywrightTimeoutError:
+                if attempt < max_attempts - 1:
+                    # Not the last attempt, wait before trying again
+                    await asyncio.sleep(poll_interval)
+                else:
+                    # Last attempt failed, return error
+                    logger.debug(
+                        "exception=PlaywrightTimeoutError | wait for element timed out on selector '%s' after %d seconds",
+                        action.selector,
+                        max_attempts * poll_interval,
+                    )
+                    return {
+                        "status": "error",
+                        "content": [
+                            {
+                                "text": (
+                                    f"Timeout: Element '{action.selector}' did not become {action.state}. "
+                                    f"The page may not have fully loaded yet."
+                                )
+                            }
+                        ],
+                    }
+            except Exception as e:
+                logger.debug("exception=<%s> | wait for element action failed on selector '%s'", str(e), action.selector)
+                return {"status": "error", "content": [{"text": f"Error: {str(e)}"}]}
 
     def close(self, action: CloseAction) -> Dict[str, Any]:
         """Close the browser."""
